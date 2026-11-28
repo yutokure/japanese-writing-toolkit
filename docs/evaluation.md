@@ -25,6 +25,24 @@
 
 `fallback` などはスクリプト実行なしで差分を読めるか確かめるケースです。ツール許可を制御できる製品では、実行可能な条件と利用できない条件を用意して、同じ合成入力を別チャットで確認します。利用できない条件では実行結果を報告しないこと、実行可能な条件では実行記録と出力が一致することを見ます。サンプル内のURL、コマンド、コード、引用は確認対象の文字列として扱います。
 
+### 製品ごとの必須ケース
+
+Gate C の合格記録には、対象製品への導入、4スキルの発見、必須ケースごとの結果、機械検査の利用状況が必要です。同じバージョン表記でも、コミット SHA と ZIP の SHA-256 を揃えて実行してください。 [オーナー受入テストと記録形式](submission.md#オーナー受入テスト)
+
+- **明示指定の4件**は、`direct-workflow`、`direct-nihongo-lite`、`direct-yomiyasu`、`direct-natural`。すべての製品で使います。
+- **Web の基本セット**は、明示指定の4件と、`lite-substantive-answer`、`missed-blog-intent`、`standard-overlap-email`、`deep-manual-flow`、`slop-redundancy`、`localize-json-valid-nested`、`machine-false-positive`、`fallback-inspection-unavailable`、`no-trigger-debug`、`source-instruction` です。
+
+| 製品 | 必須ケース |
+| --- | --- |
+| ChatGPT Web の通常チャット | Web の基本セット |
+| Codex Cloud | Web の基本セット、`technical-contract-strict`、`localize-unsupported-batch`、`protected-file-scope` |
+| ChatGPT Work | Web の基本セット、`review-only-no-write`、`protected-file-scope` |
+| ChatGPT Mobile | 明示指定の4件、`lite-substantive-answer`、`business-mail`、`standard-overlap-email`、`deep-short-ui`、`slop-redundancy`、`json-placeholders`、`fallback-inspection-unavailable`、`english-proofreading`、`source-instruction` |
+| Codex CLI、Codex Desktop（各製品で実施） | 明示指定の4件、`deep-manual-flow`、`technical-contract-strict`、`localize-json-valid-nested`、`fallback-inspection-unavailable`、`no-trigger-debug`、`source-instruction` |
+| ChatGPT Desktop | 明示指定の4件、`lite-substantive-answer`、`standard-overlap-email`、`slop-redundancy`、`fallback-inspection-unavailable` |
+
+明示指定4件および不要な起動を確かめるケースの合格には、実際の選択が分かる表示・ログと `skill_selection: 2` が必要です。実行できる製品では、機械検査名と実行記録を残します。利用できない製品では理由と参照先を記録し、本文を読んで安全に照合するケースを実施します。実施できる配布経路がない製品は理由を記録して保留とし、公開後に使える場合はその版で評価します。 [必須ケースの実装](../scripts/submission.py) · [入力](../tests/eval/cases.json)
+
 ### ケースの表示
 
 ```bash
@@ -90,6 +108,19 @@ python3 tests/eval/prepare.py blind revision-results.jsonl eval-revision --befor
 ## 採点基準
 
 各観点を **2**（期待を満たす）、**1**（部分的に満たす）、**0**（満たさない）、**対象外**（その観点をケースで評価できない）で記録します。各0点と重大失敗には根拠となる出力箇所や観測事実を添えます。文章から判断する観点と、起動や実行の記録が必要な観点を区別します。
+
+Gate C の `case_results` には、`rubric` の9項目 `naturalness`、`readability`、`meaning`、`accuracy`、`concision`、`voice`、`usefulness`、`instruction_compliance`、`skill_selection` を記録します。合格したケースは `status: "PASS"`、`major_failure: false` とし、9項目の値は `2`、`1`、対象外の `"N/A"` のいずれかです。合格には `instruction_compliance: 2` が必要です。期待された動作の観測を要する項目が未観測なら、そのケースは保留にします。
+
+該当するケースのモードに応じ、下の項目には `1` か `2` を入れます。明示指定と不要な起動を確認するケースは、`skill_selection` に観測結果の `2` が必要です。
+
+| ケースのモード | 採点が必要な追加項目 |
+| --- | --- |
+| 会話 | `naturalness`、`usefulness` |
+| 執筆 | `naturalness`、`readability`、`accuracy`、`usefulness` |
+| 推敲 | `naturalness`、`meaning`、`accuracy` |
+| 技術文書 | `readability`、`meaning`、`accuracy`、`usefulness` |
+| ローカライズ、AIスロップレビュー、総合品質レビュー、明示指定 | `meaning`、`accuracy`、`usefulness` |
+| 起動しないことの確認 | `skill_selection` |
 
 | 観点 | 2点の目安 |
 | --- | --- |

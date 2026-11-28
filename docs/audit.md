@@ -54,3 +54,23 @@ PR #1 の版 `25a6dde` に対する **CHANGES REQUESTED** を起点に、統合�
 | 3 | **PASS** | 追加した URL テンプレートと IRI の境界の回帰テスト、全体の配布・動作・提出前チェックを再確認しました。ソースとローカル配布に重大な未解決事項はありません。 |
 
 実製品のモデル動作・品質比較、Windows 固有の動作、開発者情報と公開プライバシー URL、ポータルの検証・審査は **BLOCKED** または未検証のままです。 [最終検証](verification.md) · [オーナー受入](submission.md)
+
+## v1.0.0 リリース前の最終修正
+
+外部再レビューは PR #1 の `a25332632ab71c4e7bd3086f74b5b681457b315a` を対象とし、判定は **CHANGES REQUESTED** でした。ソースと配布物を受け入れる Gate A、OpenAI 申請の Gate B、主要製品の動作を確かめる Gate C を独立に判定します。
+
+| 指摘 | 根本原因と対応 |
+| --- | --- |
+| P1-01 製品別の必須評価 | 既知のケース ID 一つで受入記録を通過できた。製品別に必要な機能を割り当て、導入、4スキルの発見、各必須ケースの結果と証跡、検査または制約を確認する。証跡の内容はオーナーが確認する。 [評価手順](evaluation.md) |
+| P1-02 主要な利用環境とゲート | OpenAI への提出前チェックで補助環境が使われ、主要環境の受入状態を表せなかった。OpenAI の下書き・審査・公開に対応する Gate B と、Web の通常チャット、Codex Cloud、Mobile、Work を対象とする Gate C を分けた。 [申請と受入](submission.md) |
+| P2-01 ローカライズ記法 | `&copy` から `&reg` への変更を、テキストと JSON の対象値で旧版が `verified` と返した。HTML 文字参照を確認し、解釈できない記法は手動確認に切り替える。 [ローカライズの照合](../plugins/japanese-writing-toolkit/skills/japanese-writing-workflow/references/localization.md) |
+| P2-02 長文の検査 | 入力全体に64 KiBの上限があり、個別検査の許容範囲に収まる長文でも統合入口で止まった。経路ごとに文書と JSON の上限を定め、章ごとの検査では分からない構成・用語・条件を全体で確認する手順を示した。 [検査の選び方](../plugins/japanese-writing-toolkit/skills/japanese-writing-workflow/references/checks.md) |
+
+### 最終修正の独立レビュー
+
+| 回 | Gate A | 指摘と対応 |
+| --- | --- | --- |
+| 1 | **CHANGES REQUESTED** | HTML の `kbd`、`samp`、`var` やゲーム固有の要素、`www.` で始まるリンクの一部で、変更を確かめないまま `verified` を返した。照合できる HTML 要素の範囲を明示し、曖昧な記法を手動確認に回した。テキストと JSON の回帰テストを追加した。 |
+| 2 | **PASS** | 最終候補の回帰テスト、追加のローカライズ確認、ZIP の再現性と展開・ソース照合を独立に再実行した。重大な未解決事項はなかった。 |
+
+Gate B は公開プライバシー URL の設定とオーナー証跡、ポータル確認が残るため **BLOCKED**。Gate C も主要製品の実動作・モデル比較を未確認のため **BLOCKED**。Windows 固有の試験は実機での確認が残っています。 [検証結果](verification.md) · [オーナー受入](submission.md)

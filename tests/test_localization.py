@@ -119,6 +119,83 @@ class LocalizationTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self.compare(before, invalid, format_name="text")["status"], "mismatch")
 
+    def test_html_entities_preserve_spelling_with_and_without_semicolons(self):
+        for entity in ("&copy;", "&#169;", "&#xA9;", "&copy", "&AMP", "&#169", "&#xA9"):
+            before = f'<b title="概要">{entity} 2026 について確認することができます。</b>'
+            revised = before.replace("確認することができます", "確認できます")
+            with self.subTest(entity=entity):
+                self.assertEqual(self.compare(before, revised, format_name="text")["status"], "verified")
+                for value in ("&reg", "©"):
+                    self.assertEqual(
+                        self.compare(before, revised.replace(entity, value), format_name="text")["status"],
+                        "mismatch",
+                    )
+        self.assertEqual(
+            self.compare("<b>&copy 2026</b>", "<b>&reg 2026</b>", format_name="text")["status"],
+            "mismatch",
+        )
+        self.assertEqual(
+            self.compare("<b>&copy; 2026</b>", "<b>&copy 2026</b>", format_name="text")["status"],
+            "mismatch",
+        )
+
+    def test_html_entity_protection_applies_to_selected_json_values(self):
+        before = '{"body":"<b>&copy 2026 をご確認ください。</b>","locked":"編集対象外"}'
+        revised = before.replace("をご確認ください", "を参照してください")
+        self.assertEqual(self.compare(before, revised, targets=["/body"])["status"], "verified")
+        self.assertEqual(
+            self.compare(before, revised.replace("&copy", "&reg"), targets=["/body"])["status"],
+            "mismatch",
+        )
+        attribute = '<b title="&copy">文案</b>'
+        self.assertEqual(
+            self.compare(attribute, attribute.replace("&copy", "&reg"), format_name="text")["status"],
+            "mismatch",
+        )
+
+    def test_ambiguous_entity_candidates_require_review(self):
+        for entity in ("&copycat", "&copy=brief", "&NotEqual", "&#xZZ", "&#xA9tail"):
+            with self.subTest(entity=entity):
+                before = f"<b>{entity} を確認してください。</b>"
+                after = before.replace("確認", "参照")
+                self.assertEqual(self.compare(before, after, format_name="text")["status"], "manual_review")
+
+    def test_code_input_output_and_custom_tags_require_review(self):
+        for name, old, new in (
+            ("kbd", "KEY_A", "KEY_B"), ("samp", "EXIT_OK", "EXIT_ERROR"), ("var", "player", "actor"),
+            ("key", "KEY_A", "KEY_B"), ("sprite", "coin", "gem"), ("game-label", "default", "rare"),
+        ):
+            with self.subTest(name=name):
+                before = f"<{name}>{old}</{name}> を確認"
+                revised = f"<{name}>{new}</{name}> を確認"
+                self.assertEqual(self.compare(before, revised, format_name="text")["status"], "manual_review")
+                self.assertEqual(
+                    self.compare(
+                        json.dumps({"label": before}), json.dumps({"label": revised}), targets=["/label"],
+                    )["status"],
+                    "manual_review",
+                )
+        ruby = "<em><ruby>漢字<rt>かんじ</rt></ruby></em><br>読み方を確認してください。"
+        self.assertEqual(
+            self.compare(ruby, ruby.replace("確認してください", "確かめます"), format_name="text")["status"],
+            "verified",
+        )
+
+    def test_ordinary_ampersands_and_url_queries_still_verify(self):
+        plain = "　R&D と AT&T、料理&旅行について説明することができます。面白いですねwww。"
+        self.assertEqual(
+            self.compare(plain, plain.replace("説明することができます", "説明します"), format_name="text")["status"],
+            "verified",
+        )
+        url = "https://example.test/search?a=1&copy=2&reg=3"
+        before = f"{url} を開いてください。"
+        revised = f"{url} を参照してください。"
+        self.assertEqual(self.compare(before, revised, format_name="text")["status"], "verified")
+        self.assertEqual(
+            self.compare(before, revised.replace("&copy=2", "&copy=4"), format_name="text")["status"],
+            "mismatch",
+        )
+
     def test_urls_preserve_balanced_parentheses_and_defer_ambiguous_boundaries(self):
         before = "説明は https://example.test/wiki/Page_(old) を開いて確認してください。"
         revised = before.replace("を開いて確認してください", "を参照してください")
@@ -149,6 +226,19 @@ class LocalizationTests(unittest.TestCase):
                     "manual_review",
                 )
 
+        for uri in (
+            "{base_url}/old", "/items/{id}/old", "%s/old", "//example.test/old",
+            "tel:+81-1234", "www.example.test/old", "WWW.例.test/old",
+        ):
+            with self.subTest(uri=uri):
+                before = f"{uri} を参照してください。"
+                revised = before.replace("old", "new").replace("1234", "5678")
+                self.assertEqual(self.compare(before, revised, format_name="text")["status"], "manual_review")
+        self.assertEqual(
+            self.compare("{current}/{total} 件です。", "{current}/{total} 件", format_name="text")["status"],
+            "verified",
+        )
+
     def test_requested_reordering_allows_named_and_numbered_placeholders(self):
         before = '{"text":"{user}に{count}件を表示: %1$s %2$d"}'
         after = '{"text":"{count}件を{user}に表示: %2$d %1$s"}'
@@ -177,12 +267,35 @@ class LocalizationTests(unittest.TestCase):
             ("[img src=coin.png]", "[img src=gem.png]"),
             ("説明 @actor と :count", "案内 @player と :total"),
             ("'{name}' を表示", "{name} を表示"),
+            ("<pre>old()</pre>", "<pre>new()</pre>"),
+            ("<script>item = 'old'</script>", "<script>item = 'new'</script>"),
+            ('<b title=&copy>説明</b>', '<b title=&reg>案内</b>'),
+            ("~~~sh\nold\n~~~", "~~~sh\nnew\n~~~"),
+            ("説明\r~~~sh\rold\r~~~", "案内\r~~~sh\rnew\r~~~"),
+            ("説明\n\n    old()", "案内\n\n    new()"),
+            ("%%PLAYER%%を選択", "%%ACTOR%%を選択"),
+            ("#player#を選択", "#actor#を選択"),
         ):
             with self.subTest(before=before):
                 self.assertEqual(self.compare(before, after, format_name="text")["status"], "manual_review")
         self.assertEqual(
             self.compare('{"text":"{user:>5}"}', '{"text":"{user:>5}を設定"}', targets=["/text"])["status"],
             "manual_review",
+        )
+
+    def test_large_json_is_checked_whole_until_the_document_limit(self):
+        template = '{"locked":"%s","help":"{user}を保存することができます。"}'
+        before = template % ("x" * (64 * 1024 - len((template % "").encode("utf-8"))))
+        revised = before.replace("保存することができます", "保存できます")
+        self.assertEqual(len(before.encode("utf-8")), 64 * 1024)
+        self.assertEqual(self.compare(before, revised, targets=["/help"])["status"], "verified")
+        self.assertEqual(
+            self.compare(before, revised.replace('"locked":"x', '"locked":"z'), targets=["/help"])["status"],
+            "mismatch",
+        )
+        self.assertEqual(
+            self.compare(before + "\n", revised, targets=["/help"]),
+            {"status": "invalid_input", "reason": "document_too_large"},
         )
 
     def test_partial_formats_detect_supported_changes_without_issuing_full_verdict(self):

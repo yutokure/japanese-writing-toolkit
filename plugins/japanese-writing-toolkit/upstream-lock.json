@@ -126,7 +126,7 @@
         "scripts/tool_guard.py": {
           "source": null,
           "status": "added",
-          "sha256": "13c5d76c27be49f3473e29019a943110b75b72510df6ee8955cc006bd643a8e1"
+          "sha256": "dc01f96b8a8c3e37fa3df1d2727ad487ff35e2efa62614c0cd9039fb576f4044"
         }
       }
     },
@@ -297,7 +297,7 @@
         "scripts/tool_guard.py": {
           "source": null,
           "status": "added",
-          "sha256": "13c5d76c27be49f3473e29019a943110b75b72510df6ee8955cc006bd643a8e1"
+          "sha256": "dc01f96b8a8c3e37fa3df1d2727ad487ff35e2efa62614c0cd9039fb576f4044"
         }
       }
     },
@@ -540,7 +540,7 @@
         "scripts/tool_guard.py": {
           "source": null,
           "status": "added",
-          "sha256": "13c5d76c27be49f3473e29019a943110b75b72510df6ee8955cc006bd643a8e1"
+          "sha256": "dc01f96b8a8c3e37fa3df1d2727ad487ff35e2efa62614c0cd9039fb576f4044"
         },
         "scripts/yomiyasu_check.py": {
           "source": "skills/yomiyasu/scripts/yomiyasu_check.py",

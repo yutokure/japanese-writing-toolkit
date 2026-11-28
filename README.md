@@ -31,7 +31,7 @@ Japanese Writing Toolkit は、読み手と目的に合わせて日本語の文�
 
 ## 配布とサポート
 
-OpenAI 公式ディレクトリへの申請はオーナー確認後の工程です。製品ごとの利用経路と確認状況は、利用ガイドから確認できます。 [対応環境](docs/user-guide.md#対応環境)
+v1.0.0 は GitHub での初回配布版（Pre-release）です。GitHub 配布用の検証、OpenAI 公式ディレクトリへの申請準備、主要な製品での受入は、それぞれの結果を記載しています。公式ディレクトリの掲載前は、対応するローカルカタログや管理下の配布経路を使って評価できます。 [GitHub Release](https://github.com/yutokure/japanese-writing-toolkit/releases/tag/v1.0.0) · [対応環境](docs/user-guide.md#対応環境) · [検証結果](docs/verification.md)
 
 - 不具合や使い方の相談は、再現できる短いサンプルと環境の情報を添えてお寄せください。 [GitHub Issues](https://github.com/yutokure/japanese-writing-toolkit/issues)
 - データの取り扱いと脆弱性の報告方法はこちらをご覧ください。 [プライバシー](PRIVACY.md) · [セキュリティ](SECURITY.md)

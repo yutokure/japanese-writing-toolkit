@@ -54,4 +54,10 @@ v2.0.0 は、素材、読者、文書の目的を決めてから、構造と段�
 
 形式の構文、編集範囲外の字面、保護トークンの照合には、統合スキルの手順と比較スクリプトを使います。語感の改善は、対応する上流ガイドも参照できます。スクリプトが対応する構文と、対象形式のパーサーや目視で追加確認する範囲は、利用ガイドを参照してください。 [ローカライズの確認](user-guide.md#ローカライズと検査)
 
+HTML 文字参照は終端記号付きの記法と、境界を確認できる一部の省略形を字面で比較します。アンパサンドが付いた文字列の解釈や、タグの属性、独自の変数記法が曖昧な場合は、該当する記法の仕様を使って確認します。通常の文章で使われるアンパサンドと URL のクエリは、文字参照と区別します。 [実装の検査範囲](../plugins/japanese-writing-toolkit/skills/japanese-writing-workflow/references/localization.md)
+
 該当する評価ケースは `localize-json-valid-nested`、`localize-json-corruption`、`localize-yaml-corruption`、`localize-po-corruption`、`localize-markdown-corruption`、`localize-icu-branches`、`localize-format-ordering`、`localize-unsupported-batch`、`localize-game-tags` です。
+
+### 長文の検査ケース
+
+`deep-manual-flow` では手順と成功の確認、`technical-contract-strict` では仕様と操作条件、`long-status` では全文の時系列と数値を確かめます。章・節を分けた検査の結果と、全文または対応するパーサーを必要とした確認は別に記録します。 [長文の設計](design.md#長文の検査範囲)

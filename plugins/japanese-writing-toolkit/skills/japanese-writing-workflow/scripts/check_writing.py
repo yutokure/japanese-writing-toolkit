@@ -10,7 +10,12 @@ from tempfile import TemporaryDirectory
 
 
 SCRIPTS = Path(__file__).resolve().parent
-MAX_REQUEST_BYTES = 64 * 1024
+MAX_MEANING_DOCUMENT_BYTES = 64 * 1024
+MAX_NATURAL_DOCUMENT_BYTES = 256 * 1024
+MAX_EDITING_REQUEST_BYTES = 64 * 1024
+MAX_MANIFEST_BYTES = 64 * 1024
+# A decoded ASCII byte can occupy six bytes as a JSON Unicode escape.
+MAX_REQUEST_BYTES = 6 * (2 * MAX_NATURAL_DOCUMENT_BYTES) + 4 * 1024
 MAX_LOCATIONS = 32
 INPUT_TIMEOUT_SECONDS = 5
 ENGINE_TIMEOUT_SECONDS = 25
@@ -38,6 +43,8 @@ NIHONGO_CATEGORIES = {
 }
 # These identifiers come from the bundled engines' rule tables, not the input.
 CATEGORY_ID = re.compile(r"[a-z][a-z0-9_]{0,79}")
+JSON_STRUCTURE = re.compile(r'\\.|["{}\[\]:]', re.DOTALL)
+JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
 
 
 class Unavailable(ValueError):
@@ -63,7 +70,7 @@ def read_input():
         worker_command(__file__, "collect_input", ()), env=tool_environment(),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=os.name == "posix",
     )
-    result = capture_process(process, INPUT_TIMEOUT_SECONDS, group=True)
+    result = capture_process(process, INPUT_TIMEOUT_SECONDS, group=True, stdout_limit=MAX_REQUEST_BYTES)
     if result.returncode == 2:
         raise ValueError
     if result.returncode != 0 or result.stderr:
@@ -71,10 +78,38 @@ def read_input():
     return result.stdout
 
 
-def read_request(raw):
+def decode_request(raw):
     from tool_guard import load_json
 
-    request = load_json(raw.decode("utf-8"))
+    text = raw.decode("utf-8")
+    if not text.lstrip().startswith("{"):
+        raise ValueError
+    # The request has one flat object and at most five fields. Reject nested
+    # containers or an oversized field count before allocating decoded JSON.
+    in_string = False
+    started = False
+    fields = 0
+    for match in JSON_STRUCTURE.finditer(text):
+        token = match[0]
+        if token == '"':
+            in_string = not in_string
+        elif not in_string:
+            if token == "{":
+                if started:
+                    raise ValueError
+                started = True
+            elif token in ("[", "]"):
+                raise ValueError
+            elif token == ":":
+                fields += 1
+                value_start = JSON_WHITESPACE.match(text, match.end()).end()
+                if fields > 5 or not text.startswith('"', value_start):
+                    raise ValueError
+    return load_json(text)
+
+
+def read_request(raw):
+    request = decode_request(raw)
     if not isinstance(request, dict):
         raise ValueError
     profile = request.get("profile")
@@ -95,11 +130,18 @@ def read_request(raw):
         raise ValueError
     if any(key in request and request[key] not in choices for key, choices in EDITING_OPTIONS.items()):
         raise ValueError
-    # Reject lone surrogate escapes before invoking a checker.
-    final.encode("utf-8")
-    if has_original:
-        request["original"].encode("utf-8")
-    return request
+    if profile == "editing":
+        # Check the exact payload the yomiyasu wrapper will receive.
+        inputs = {key: value for key, value in request.items() if key != "profile"}
+        payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(payload) > MAX_EDITING_REQUEST_BYTES:
+            raise ValueError
+        return request, payload
+
+    maximum = MAX_MEANING_DOCUMENT_BYTES if profile == "meaning" else MAX_NATURAL_DOCUMENT_BYTES
+    if any(len(request[key].encode("utf-8")) > maximum for key in ("original", "final") if key in request):
+        raise ValueError
+    return request, None
 
 
 def package_entry(engine, script):
@@ -117,22 +159,19 @@ def package_entry(engine, script):
     if not manifest.is_file() or not entry.is_file():
         raise Unavailable("package")
     with manifest.open("rb") as stream:
-        metadata = load_json(read_bytes(stream, MAX_REQUEST_BYTES).decode("utf-8"))
+        metadata = load_json(read_bytes(stream, MAX_MANIFEST_BYTES).decode("utf-8"))
     if not isinstance(metadata, dict) or metadata.get("name") != "japanese-writing-toolkit":
         raise Unavailable("package")
     return entry
 
 
-def run_check(request, entry):
+def run_check(request, entry, payload):
     from tool_guard import capture_process, tool_environment, worker_command
 
     profile = request["profile"]
     with TemporaryDirectory(prefix="jwt-writing-") as directory:
-        payload = None
-        if profile == "editing":
-            # The yomiyasu wrapper takes text only and disables persistent records.
-            inputs = {key: value for key, value in request.items() if key != "profile"}
-            payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if payload is not None:
+            # The yomiyasu wrapper disables persistent records.
             command = [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(entry)]
         else:
             work = Path(directory)
@@ -276,7 +315,7 @@ def main():
     try:
         if len(sys.argv) != 1:
             raise ValueError
-        request = read_request(read_input())
+        request, payload = read_request(read_input())
     except subprocess.TimeoutExpired:
         print(json.dumps({"status": "failed", "reason": "input_timeout"}))
         return 1
@@ -291,7 +330,7 @@ def main():
     engine, script = ROUTES[profile]
     report = {"profile": profile, "engine": engine}
     try:
-        result = run_check(request, package_entry(engine, script))
+        result = run_check(request, package_entry(engine, script), payload)
         if result.returncode != 0:
             if profile in SUDACHI_PROFILES and result.stderr.strip() == DEPENDENCY_UNAVAILABLE.encode("utf-8"):
                 raise Unavailable("sudachi")

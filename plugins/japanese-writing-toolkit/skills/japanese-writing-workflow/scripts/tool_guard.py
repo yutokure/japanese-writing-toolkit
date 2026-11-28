@@ -186,13 +186,13 @@ def _write_input(stream, data):
         pass
 
 
-def capture_process(process, timeout, *, group=False, input_data=None):
+def capture_process(process, timeout, *, group=False, input_data=None, stdout_limit=OUTPUT_LIMIT):
     """Capture bounded stdout/stderr without waiting beyond the wall deadline."""
     end = time.monotonic() + timeout
     exceeded = threading.Event()
     buffers = ([], [])
     readers = [threading.Thread(target=_capture, args=(stream, limit, result, exceeded), daemon=True)
-               for stream, limit, result in zip((process.stdout, process.stderr), (OUTPUT_LIMIT, ERROR_LIMIT), buffers)]
+               for stream, limit, result in zip((process.stdout, process.stderr), (stdout_limit, ERROR_LIMIT), buffers)]
     for reader in readers:
         reader.start()
     writer = None

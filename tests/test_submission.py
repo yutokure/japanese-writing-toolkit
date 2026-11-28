@@ -22,6 +22,30 @@ def public_record(reference, url):
     return record(reference, url=url, http_status=200, public_https=True, owner_control=True)
 
 
+def product_record(key):
+    surface = key.replace("_", "-")
+    return record(
+        f"owner:{surface}-run-1",
+        surface=surface,
+        distribution_route="workspace",
+        environment="Test build, test workspace",
+        installation={"status": "PASS", "reference": f"owner:{surface}-install"},
+        discovery={"status": "PASS", "reference": f"owner:{surface}-discovery",
+                   "skills": sorted(submission.SKILL_NAMES)},
+        machine_check={
+            "availability": "UNAVAILABLE", "status": "BLOCKED", "reference": f"owner:{surface}-tool-capability",
+            "reason": "Execution tools are disabled in this test workspace.",
+        },
+        case_results={
+            case: {
+                "status": "PASS", "reference": f"owner:{surface}-{case}", "major_failure": False,
+                "rubric": {axis: 2 for axis in submission.RUBRIC_AXES},
+            }
+            for case in submission.PRODUCT_CASES[key]
+        },
+    )
+
+
 class SubmissionTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -41,24 +65,13 @@ class SubmissionTests(unittest.TestCase):
                 "support": public_record("owner:support-check-1", submission.SUPPORT_URL),
                 "official_requirements": record("owner:official-check-1", terms_required=False),
                 "developer_identity": record("owner:identity-1", developer_name="Yuto Lab", role="owner"),
-                "chatgpt_desktop": record(
-                    "owner:desktop-run-1", surface="chatgpt-desktop",
-                    environment="Desktop app, macOS, test workspace", case_ids=["business-mail"],
-                ),
-                "chatgpt_mobile": record(
-                    "owner:mobile-run-1", surface="chatgpt-mobile",
-                    environment="Mobile app, iOS, test workspace", case_ids=["casual-answer"],
-                ),
-                "codex": record(
-                    "owner:codex-run-1", surface="codex-cli",
-                    environment="CLI v0.172.0, Linux, active test catalog", case_ids=["json-placeholders"],
-                ),
+                **{key: product_record(key) for key in submission.PRIMARY_PRODUCTS | submission.HIGH_PRIORITY_PRODUCTS},
                 "independent_review": record(
                     "sha256:" + "d" * 64, unresolved_major_findings=0,
                 ),
                 "publication_limits": record(
                     "owner:publication-limits-1",
-                    unverified_surfaces=[{"surface": "Codex Cloud", "reason": "Test workspace unavailable"}],
+                    unverified_surfaces=[{"surface": "codex-desktop", "reason": "Test device unavailable"}],
                     known_constraints=["An installed dictionary is needed for optional morphology checks."],
                 ),
                 "portal_scans": record(
@@ -76,7 +89,10 @@ class SubmissionTests(unittest.TestCase):
     def test_complete_evidence_is_reported_as_recorded_not_verified(self):
         report = self.use_evidence()
         self.assertTrue(report.draft_ready)
+        self.assertTrue(report.post_upload_ready)
         self.assertTrue(report.ready)
+        self.assertFalse(report.publish_ready)
+        self.assertTrue(report.product_ready)
         result = submission.format_report(report)
         self.assertIn("[VALIDATED] ZIP:", result)
         self.assertIn("[RECORDED] ChatGPT mobile acceptance:", result)
@@ -95,13 +111,25 @@ class SubmissionTests(unittest.TestCase):
         self.assertIn("[BLOCKED] Owner evidence:", result)
         self.assertIn("[BLOCKED] Published privacy policy:", result)
 
-    def test_product_acceptance_and_portal_results_are_required_only_for_filing(self):
-        for key in ("portal_scans", "policy_attestations", "chatgpt_desktop", "chatgpt_mobile", "codex"):
-            del self.evidence["checks"][key]
+    def test_portal_stages_are_independent_of_gate_c(self):
+        checks = self.evidence["checks"]
+        scans = checks.pop("portal_scans")
+        attestations = checks.pop("policy_attestations")
         report = self.use_evidence()
         self.assertTrue(report.draft_ready)
+        self.assertFalse(report.post_upload_ready)
         self.assertFalse(report.ready)
-        self.assertIn("Submit-for-review prerequisites: BLOCKED", submission.format_report(report))
+        self.assertTrue(report.product_ready)
+        checks["portal_scans"] = scans
+        report = self.use_evidence()
+        self.assertTrue(report.post_upload_ready)
+        self.assertFalse(report.ready)
+        checks["policy_attestations"] = attestations
+        report = self.use_evidence()
+        self.assertTrue(report.ready)
+        self.assertFalse(report.publish_ready)
+        checks["portal_approval"] = record("portal:approved-1", decision="APPROVED")
+        self.assertTrue(self.use_evidence().publish_ready)
 
     def test_version_zip_and_commit_must_all_match(self):
         original = deepcopy(self.evidence)
@@ -152,34 +180,116 @@ class SubmissionTests(unittest.TestCase):
         report = self.use_evidence()
         self.assertTrue(report.draft_ready)
         self.assertFalse(report.ready)
-        self.evidence["checks"]["chatgpt_mobile"]["case_ids"] = []
+        self.assertTrue(report.product_ready)
+        self.evidence["checks"]["chatgpt_mobile"]["case_results"] = {}
         report = self.use_evidence()
         self.assertTrue(report.draft_ready)
+        self.assertFalse(report.product_ready)
         self.assertIn("[BLOCKED] ChatGPT mobile acceptance:", submission.format_report(report))
 
     def test_product_acceptance_rejects_wrong_surface_unknown_case_or_missing_context(self):
         checks = self.evidence["checks"]
         mobile = deepcopy(checks["chatgpt_mobile"])
         for field, invalid in (
-            ("surface", "codex-cli"), ("environment", " "), ("case_ids", ["invented-case-id"]),
-            ("case_ids", ["casual-answer", "casual-answer"]),
+            ("surface", "codex-cli"), ("environment", " "), ("case_results", {"invented-case-id": {}}),
+            ("distribution_route", "local-marketplace"),
         ):
             with self.subTest(field=field, value=invalid):
                 checks["chatgpt_mobile"] = {**mobile, field: invalid}
                 report = self.use_evidence()
                 self.assertTrue(report.draft_ready)
-                self.assertFalse(report.ready)
+                self.assertTrue(report.ready)
+                self.assertFalse(report.product_ready)
                 self.assertIn("[BLOCKED] ChatGPT mobile acceptance:", submission.format_report(report))
         checks["chatgpt_mobile"] = mobile
-        checks["codex"]["surface"] = "codex-desktop"
-        self.assertTrue(self.use_evidence().ready)
+        self.assertTrue(self.use_evidence().product_ready)
 
     def test_product_acceptance_is_blocked_without_the_evaluation_dataset(self):
         with patch.object(submission, "EVALUATION_CASES", self.path.with_name("missing.json")):
             report = self.use_evidence()
         self.assertTrue(report.draft_ready)
-        self.assertFalse(report.ready)
-        self.assertIn("Cannot validate case IDs", submission.format_report(report))
+        self.assertTrue(report.ready)
+        self.assertFalse(report.product_ready)
+        self.assertIn("Cannot verify required case coverage", submission.format_report(report))
+
+    def test_each_required_case_needs_its_observed_result_rubric_and_reference(self):
+        results = self.evidence["checks"]["chatgpt_web"]["case_results"]
+        original = deepcopy(results)
+        self.evidence["checks"]["chatgpt_web"]["case_results"] = {
+            "lite-substantive-answer": original["lite-substantive-answer"],
+        }
+        report = self.use_evidence()
+        self.assertTrue(report.ready)
+        self.assertFalse(report.product_ready)
+        self.assertIn("Missing required case results: direct-workflow", submission.format_report(report))
+
+        for field, value in (
+            ("status", "CHANGES REQUESTED"), ("reference", ""), ("major_failure", True), ("rubric", {}),
+            ("rubric", {**original["direct-workflow"]["rubric"], "skill_selection": "N/A"}),
+        ):
+            with self.subTest(field=field, value=value):
+                results = deepcopy(original)
+                results["direct-workflow"][field] = value
+                self.evidence["checks"]["chatgpt_web"]["case_results"] = results
+                report = self.use_evidence()
+                self.assertFalse(report.product_ready)
+                self.assertIn("Failed or incomplete case records: direct-workflow", submission.format_report(report))
+
+    def test_product_observation_and_conditional_machine_checks_are_required(self):
+        cloud = self.evidence["checks"]["codex_cloud"]
+        cloud["machine_check"]["status"] = "FAIL"
+        self.assertFalse(self.use_evidence().product_ready)
+        cloud["machine_check"]["status"] = "BLOCKED"
+        self.assertTrue(self.use_evidence().product_ready)
+        cloud["machine_check"] = {"availability": "AVAILABLE", "reference": "owner:machine-run", "tool": "meaning"}
+        self.assertFalse(self.use_evidence().product_ready)
+        cloud["machine_check"]["status"] = "PASS"
+        self.assertTrue(self.use_evidence().product_ready)
+        skills = cloud["discovery"]["skills"]
+        cloud["discovery"]["skills"] = skills[:-1]
+        self.assertFalse(self.use_evidence().product_ready)
+        cloud["discovery"]["skills"] = skills
+        del cloud["installation"]
+        self.assertFalse(self.use_evidence().product_ready)
+
+    def test_case_rubric_allows_not_applicable_only_for_nonessential_axes(self):
+        results = self.evidence["checks"]["chatgpt_web"]["case_results"]
+        for case_id, axis in (
+            ("lite-substantive-answer", "naturalness"), ("missed-blog-intent", "usefulness"),
+            ("standard-overlap-email", "meaning"), ("deep-manual-flow", "accuracy"),
+            ("localize-json-valid-nested", "meaning"), ("slop-redundancy", "accuracy"),
+            ("fallback-inspection-unavailable", "accuracy"), ("no-trigger-debug", "skill_selection"),
+        ):
+            with self.subTest(case=case_id, axis=axis):
+                results[case_id]["rubric"][axis] = "N/A"
+                self.assertFalse(self.use_evidence().product_ready)
+                results[case_id]["rubric"][axis] = 2
+        results["localize-json-valid-nested"]["rubric"]["voice"] = "N/A"
+        results["no-trigger-debug"]["rubric"] = {
+            axis: 2 if axis in {"skill_selection", "instruction_compliance"} else "N/A"
+            for axis in submission.RUBRIC_AXES
+        }
+        self.assertTrue(self.use_evidence().product_ready)
+
+    def test_post_publication_and_auxiliary_proof_cannot_clear_major_product_blocks(self):
+        checks = self.evidence["checks"]
+        checks["codex_cli"] = product_record("codex_cli")
+        checks["chatgpt_desktop"] = product_record("chatgpt_desktop")
+        checks["codex_cloud"] = record(
+            "owner:cloud-route", surface="codex-cloud", distribution_route="post-publication-only",
+            status="BLOCKED", reason="No approved test catalog is available.",
+        )
+        del checks["chatgpt_web"]
+        report = self.use_evidence()
+        self.assertTrue(report.ready)
+        self.assertFalse(report.product_ready)
+        result = submission.format_report(report)
+        self.assertIn("[RECORDED] Codex CLI acceptance:", result)
+        self.assertIn("[RECORDED] ChatGPT desktop acceptance:", result)
+        self.assertIn("[BLOCKED] ChatGPT Web Chat acceptance:", result)
+        self.assertIn("[BLOCKED] Codex Cloud acceptance: Primary. Post-publication only", result)
+        checks["codex_cloud"]["reason"] = ""
+        self.assertNotIn("Post-publication only", submission.format_report(self.use_evidence()))
 
     def test_independent_review_requires_a_result_reference_and_zero_major_findings(self):
         checks = self.evidence["checks"]
@@ -191,7 +301,9 @@ class SubmissionTests(unittest.TestCase):
         ):
             with self.subTest(field=field, value=invalid):
                 checks["independent_review"] = {**review, field: invalid}
-                self.assertFalse(self.use_evidence().draft_ready)
+                report = self.use_evidence()
+                self.assertTrue(report.draft_ready)
+                self.assertIn("[BLOCKED] Independent review:", submission.format_report(report))
         checks["independent_review"] = review
         self.assertTrue(self.use_evidence().draft_ready)
 
@@ -201,18 +313,23 @@ class SubmissionTests(unittest.TestCase):
         limits = checks.pop("publication_limits")
         self.assertIn("[BLOCKED] Publication limits", submission.format_report(self.use_evidence()))
         checks["publication_limits"] = {**limits, "unverified_surfaces": [{"surface": "Codex Cloud"}]}
-        self.assertFalse(self.use_evidence().draft_ready)
+        self.assertFalse(self.use_evidence().product_ready)
         checks["publication_limits"] = {**limits, "known_constraints": ["  "]}
-        self.assertFalse(self.use_evidence().draft_ready)
+        self.assertFalse(self.use_evidence().product_ready)
+        checks["publication_limits"] = {
+            **limits, "unverified_surfaces": [{"surface": "Codex Cloud", "reason": "No workspace"}],
+        }
+        self.assertIn("Reconcile surfaces marked unverified", submission.format_report(self.use_evidence()))
         checks["publication_limits"] = {**limits, "unverified_surfaces": [], "known_constraints": []}
-        self.assertTrue(self.use_evidence().draft_ready)
+        self.assertTrue(self.use_evidence().product_ready)
         checks["publication_limits"]["unverified_surfaces"] = [
             {"surface": "ChatGPT mobile", "reason": "Test device unavailable"},
         ]
         del checks["chatgpt_mobile"]
         report = self.use_evidence()
         self.assertTrue(report.draft_ready)
-        self.assertFalse(report.ready)
+        self.assertTrue(report.ready)
+        self.assertFalse(report.product_ready)
 
     def test_duplicates_unreadable_and_oversize_evidence_block(self):
         report = submission.check_preflight(self.manifest, ZIP_SHA, self.path, source_commit=SOURCE_SHA)

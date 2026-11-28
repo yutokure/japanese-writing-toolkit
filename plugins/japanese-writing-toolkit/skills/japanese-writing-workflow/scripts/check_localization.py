@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from html.entities import html5
 
 MAX_REQUEST_BYTES = 512 * 1024
 MAX_DOCUMENT_BYTES = 64 * 1024
@@ -21,26 +22,40 @@ JSON_ESCAPE = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 REQUEST_STRUCTURE = re.compile(r'\\.|["{}\[\]]', re.DOTALL)
 SURROGATE = re.compile(r"[\ud800-\udfff]")
 IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_.-]*"
+LEGACY_ENTITY_NAMES = frozenset(name for name in html5 if not name.endswith(";"))
+MAX_LEGACY_ENTITY_LENGTH = max(map(len, LEGACY_ENTITY_NAMES))
+ENTITY = r"&(?:#[xX][0-9A-Fa-f]+;?|#[0-9]+;?|[A-Za-z][A-Za-z0-9]*;?)"
 PRINTF = (
     r"%(?:[1-9][0-9]{0,4}\$)?[-+#0 ']{0,8}(?:[0-9]{1,8}|\*(?:[1-9][0-9]{0,4}\$)?)?"
     r"(?:\.(?:[0-9]{0,8}|\*(?:[1-9][0-9]{0,4}\$)?))?"
     r"(?:hh|ll|[hljztL])?[diouxXfFeEgGaAcspn]"
 )
 URL = r"""(?<![A-Za-z0-9_+.-])(?i:https?://|mailto:)[^\s<>"`{}\[\]、。！？]+"""
+PATH_AFTER_VARIABLE = re.compile(r"/[A-Za-z0-9._~-]")
+PATH_BEFORE_VARIABLE = re.compile(r"[A-Za-z0-9._~-]/")
+AMBIGUOUS_CODE_BLOCK = r"(?m:(?:^|(?<=\r))(?: {0,3}~{3,}|(?: {4}|\t)[ \t]*\S))"
 TAG = r"""</?[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:=(?:"[^"<>\r\n]*"|'[^'<>\r\n]*'))?)*[ \t]*/?>"""
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
     "param", "source", "track", "wbr",
 }
+PROSE_TAGS = {
+    "a", "abbr", "b", "blockquote", "cite", "div", "em", "figcaption", "h1", "h2", "h3",
+    "h4", "h5", "h6", "i", "li", "mark", "ol", "p", "q", "rp", "rt", "ruby", "s", "small",
+    "span", "strong", "sub", "sup", "u", "ul",
+}
 TOKENS = re.compile(
     rf"(?P<url>{URL})"
     r"|(?P<code>`[^`\r\n]+`)"
     rf"|(?P<named>\{{\{{{IDENTIFIER}\}}\}}|[%$]\{{{IDENTIFIER}\}}|\{{{IDENTIFIER}\}})"
+    rf"|(?P<unsupported>%%{IDENTIFIER}%%|#{IDENTIFIER}#|{AMBIGUOUS_CODE_BLOCK})"
     rf"|(?P<printf>{PRINTF}|%%)"
     rf"|(?P<tag>{TAG})"
-    r"|(?P<entity>&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);)"
+    rf"|(?P<entity>{ENTITY})"
     r"""|(?P<escape>\\(?:[nrtbf"\\/]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})|\r\n|[\r\n\t\b\f])"""
-    r"|(?P<unknown>[{}%$<>`\\\[\]]|://|(?i:mailto:)|(?<![A-Za-z0-9_.-])(?:[@:][A-Za-z_]|@\{)|'(?=[{}#]))"
+    r"|(?P<unknown>[{}%$<>`\\\[\]]|&#|://|(?i:mailto:)"
+    r"|(?<![A-Za-z0-9_+.-])(?:(?i:(?:cid|data|javascript|sms|tel|urn):)(?=\S)|(?:(?i:www\.)|//)(?=[^\W_]))"
+    r"|(?<![A-Za-z0-9_.-])(?:[@:][A-Za-z_]|@\{)|'(?=[{}#]))"
 )
 YAML_MARKER = re.compile(r"(?:^|(?<=[\s,\[{]))[&*][A-Za-z0-9._-]+(?=$|[\s,\]}])", re.MULTILINE)
 PO_TRANSLATION = re.compile(
@@ -231,15 +246,37 @@ class Token:
         )
 
 
-def tag_is_balanced(tag, open_tags):
+def track_prose_tag(tag, open_tags):
     name = re.match(r"</?([A-Za-z][A-Za-z0-9-]*)", tag)[1].lower()
+    if name in VOID_TAGS:
+        return not tag.startswith("</")
+    if name not in PROSE_TAGS or tag.endswith("/>"):
+        return False
     if tag.startswith("</"):
         if not re.fullmatch(r"</[A-Za-z][A-Za-z0-9-]*[ \t]*>", tag):
             return False
         return bool(open_tags) and open_tags.pop() == name
-    if not tag.endswith("/>") and name not in VOID_TAGS:
-        open_tags.append(name)
+    open_tags.append(name)
     return True
+
+
+def entity_coverage(reference, following):
+    if reference.endswith(";"):
+        return "supported"
+    if reference.startswith("&#"):
+        if following == "=" or following.isascii() and following.isalnum():
+            return "ambiguous"
+        return "supported"
+    name = reference[1:]
+    if name in LEGACY_ENTITY_NAMES:
+        return "ambiguous" if following == "=" else "supported"
+    if name + ";" in html5 or any(
+        name[:length] in LEGACY_ENTITY_NAMES
+        for length in range(1, min(len(name), MAX_LEGACY_ENTITY_LENGTH) + 1)
+    ):
+        # An HTML parser can consume a legacy prefix in text, while attributes use different rules.
+        return "ambiguous"
+    return "ordinary"
 
 
 def url_parentheses_are_balanced(url):
@@ -263,16 +300,22 @@ def protected_tokens(text, raw=None):
     complete = True
     for match in TOKENS.finditer(text):
         start, end = match.span()
+        kind, spelling = match.lastgroup, match.group()
+        if kind == "entity":
+            coverage = entity_coverage(spelling, text[end:end + 1])
+            if coverage == "ordinary":
+                continue
+            if coverage == "ambiguous":
+                complete = False
         while index < len(escapes) and escapes[index][0] < start:
-            offset, spelling = escapes[index]
-            tokens.append(Token("json_escape", spelling, edge=(offset == 0, offset + 1 == len(text))))
+            offset, encoded = escapes[index]
+            tokens.append(Token("json_escape", encoded, edge=(offset == 0, offset + 1 == len(text))))
             index += 1
         embedded = []
         while index < len(escapes) and escapes[index][0] < end:
-            offset, spelling = escapes[index]
-            embedded.append((offset - start, spelling))
+            offset, encoded = escapes[index]
+            embedded.append((offset - start, encoded))
             index += 1
-        kind, spelling = match.lastgroup, match.group()
         if kind == "unknown" and spelling == "\\" and embedded and end == len(text):
             kind = "escape"
         if kind == "url":
@@ -283,7 +326,12 @@ def protected_tokens(text, raw=None):
             )
             if ambiguous_end or not url_parentheses_are_balanced(spelling):
                 complete = False
-        elif kind == "unknown" or kind == "tag" and not tag_is_balanced(spelling, open_tags):
+        elif kind in {"named", "printf"} and (
+            PATH_AFTER_VARIABLE.match(text, end)
+            or start >= 2 and PATH_BEFORE_VARIABLE.fullmatch(text, start - 2, start)
+        ):
+            complete = False
+        elif kind in {"unknown", "unsupported"} or kind == "tag" and not track_prose_tag(spelling, open_tags):
             complete = False
         edge = (start == 0, end == len(text)) if kind == "escape" else ()
         tokens.append(Token(kind, spelling, tuple(embedded), edge))

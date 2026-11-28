@@ -74,6 +74,63 @@ class IntegratedCheckTests(unittest.TestCase):
         )
         self.assertNotIn("日本語の段落", json.dumps(report, ensure_ascii=False))
 
+    def test_meaning_limit_applies_to_each_decoded_document(self):
+        maximum = 64 * 1024
+        document = "日本語。" + "a" * (maximum - len("日本語。".encode("utf-8")))
+        request = {"profile": "meaning", "original": document, "final": document}
+        code, report = self.run_cli(request)
+        self.assertEqual((code, report["status"], report["counts"]["candidates"]), (0, "ran", 0))
+        self.assertEqual(
+            self.run_cli({**request, "original": document + "a"}),
+            (2, {"status": "invalid_input"}),
+        )
+
+    def test_natural_limit_accepts_valid_escaped_envelope_larger_than_engine_output_cap(self):
+        maximum = 256 * 1024
+        prefix = "# 手順\n\n```\n"
+        suffix = "\n```\n"
+        # Escape ASCII letters even though JSON allows them verbatim. Fence
+        # the long line so the engine emits only the heading.
+        count = maximum - len((prefix + suffix).encode("utf-8"))
+        lines, remainder = divmod(count, 2048)
+        body = ("a" * 2047 + "\n") * lines + "a" * remainder
+        document = prefix + body + suffix
+        encoded_body = json.dumps(body)[1:-1].replace("a", r"\u0061")
+        serialized = json.dumps(prefix)[:-1] + encoded_body + json.dumps(suffix)[1:]
+        data = ('{"profile":"structure","final":' + serialized + "}").encode("ascii")
+        self.assertGreater(len(data), 1024 * 1024)
+        code, report = self.run_cli(data)
+        self.assertEqual((code, report["status"], report["counts"]["units"]), (0, "ran", 1))
+
+        pair = '{"profile":"newfacts","original":' + serialized + ',"final":' + serialized + "}"
+        code, report = self.run_cli(pair.encode("ascii"))
+        if code == 0:
+            self.assertEqual((report["status"], report["counts"]["new_items"]), ("ran", 0))
+        else:
+            self.assertEqual((code, report["status"], report.get("reason")), (1, "unavailable", "sudachi"))
+
+        for field in ("final", "original"):
+            request = {"profile": "newfacts", "final": FINAL, "original": ORIGINAL}
+            request[field] = document + "a"
+            self.assertEqual(self.run_cli(request), (2, {"status": "invalid_input"}))
+
+    def test_editing_cap_uses_yomiyasu_json_including_both_documents(self):
+        empty = "```\n\n```"
+        overhead = len(json.dumps({"final": empty}, separators=(",", ":")).encode("utf-8"))
+        document = empty.replace("\n\n", "\n" + "a" * (64 * 1024 - overhead) + "\n")
+        code, report = self.run_cli({"profile": "editing", "final": document})
+        self.assertEqual((code, report["status"]), (0, "ran"))
+        for extra in ({"final": document + "a"}, {"final": document, "original": ORIGINAL}):
+            self.assertEqual(
+                self.run_cli({"profile": "editing", **extra}), (2, {"status": "invalid_input"})
+            )
+
+    def test_engine_output_limit_is_unchanged(self):
+        document = "\n\n".join(["日"] * 18000)
+        code, report = self.run_cli({"profile": "structure", "final": document})
+        self.assertEqual((code, report["status"]), (1, "failed"))
+        self.assertNotIn("counts", report)
+
     def test_optional_natural_checkers_report_real_result_or_missing_dependency(self):
         routes = {
             "outline": "outline_entries",
@@ -103,9 +160,11 @@ class IntegratedCheckTests(unittest.TestCase):
         for payload in (
             b"",
             b"\x82",
-            b" " * 65537,
+            b" " * (3 * 1024 * 1024 + 4 * 1024 + 1),
             b'{"profile":"structure","profile":"editing","final":"text"}',
             b'{"profile":"structure","final":"\\ud800"}',
+            b'{"profile":"structure","final":' + b"9" * 65536 + b"}",
+            b'{"profile":"structure","final":{"nested":"text"}}',
             {"profile": ["structure"], "final": "text"},
             {"profile": "structure", "final": "text", "original": "text"},
             {"profile": "meaning", "final": "text"},

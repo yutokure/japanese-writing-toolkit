@@ -25,7 +25,7 @@ Ask in plain language or name a skill directly. The workflow keeps short exchang
 
 ## Distribution and support
 
-The owner can submit the package to the OpenAI Plugin Directory after acceptance testing. Check the user guide for installation paths and surface-specific limits. [Supported surfaces](docs/user-guide.md#対応環境)
+Version 1.0.0 is the initial GitHub distribution. The project records GitHub release validation, OpenAI Plugin Directory submission readiness, and product acceptance independently. The GitHub package can be evaluated through the available local or managed distribution routes. [GitHub Release](https://github.com/yutokure/japanese-writing-toolkit/releases/tag/v1.0.0) · [Supported surfaces](docs/user-guide.md#対応環境) · [Validation results](docs/verification.md)
 
 - For help or bug reports, share the client version, execution environment, and a short synthetic example. [GitHub Issues](https://github.com/yutokure/japanese-writing-toolkit/issues)
 - See how the plugin handles text and how to report a security issue. [Privacy policy](PRIVACY.md) · [Security policy](SECURITY.md)
