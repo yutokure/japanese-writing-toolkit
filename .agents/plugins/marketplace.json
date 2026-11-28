@@ -1,0 +1,20 @@
+{
+  "name": "yuto-lab",
+  "interface": {
+    "displayName": "Yuto Lab"
+  },
+  "plugins": [
+    {
+      "name": "japanese-writing-toolkit",
+      "source": {
+        "source": "local",
+        "path": "./plugins/japanese-writing-toolkit"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
