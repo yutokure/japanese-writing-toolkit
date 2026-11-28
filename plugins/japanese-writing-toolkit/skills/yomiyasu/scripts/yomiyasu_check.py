@@ -149,9 +149,6 @@ _ATTEMPT_FILE = re.compile(r"^attempt-([0-9]+)\.json$")
 _BY_PATH_ENTRY = re.compile(r"^([0-9]{8}T[0-9]{6}Z)\.(.+)\.([0-9]+)$")
 _TOOL_VERSION = re.compile(r"^__version__\s*=\s*[\"']([^\"']+)[\"']\s*$", re.M)
 _DEFAULT_TIMEOUT = 90          # 子プロセスの検査に使える秒数の合計の既定（Claude Code の Bash の既定の上限120秒より短い）
-# 子を待つ秒数がこれを超えたら、上限なしで待つ。とても大きな --timeout（約25日を超える値）は、OS の待ち方の時間の形を超えて
-# OverflowError になるため（反証で見つけた例）。約11.6日なので、上限なしとみなしても違いは出ない
-_WAIT_LIMIT = 1000000
 _MATERIALS_VERSION_LINE = re.compile(r"^MATERIALS_FORMAT_VERSION\s*=\s*([0-9]+)\s*(?:#.*)?$", re.M)
 # 人が読む文に書く検査名（完了報告の4語）。状態の行の checks= と failed= は名前のまま
 _CHECK_LABELS = {"lint": "lint", "diff": "diff", "materials": "資料との照合"}
@@ -1460,11 +1457,6 @@ def _was_checked_final(state: str, source: _Input) -> bool:
 
 # ---- 検査 ----
 
-def _wait_seconds(remaining: float) -> float | None:
-    """子を待つ秒数。_WAIT_LIMIT を超える値は上限なし（None）にする（OverflowError を避ける。反証で見つけた例）。"""
-    return None if remaining > _WAIT_LIMIT else remaining
-
-
 class _Children(object):
     """lint と diff の子プロセスを、同じ締め切り（開始から --timeout 秒）で並べて動かす。
 
@@ -1524,24 +1516,20 @@ class _Children(object):
         except Exception as error:  # 起動できない。結果を必ず残し、状態を partial にする
             self.results[name] = cannot(error)
             return
+        from tool_guard import CheckLimit, capture_process
+
         try:
-            stdout, stderr = process.communicate(timeout=_wait_seconds(remaining))
-        except subprocess.TimeoutExpired as expired:
-            # subprocess.run と同じ止め方（POSIX では、ここまでの出力が expired に入っている）
-            process.kill()
-            late = b""
-            if os.name == "nt":
-                _, late = process.communicate()
-            else:
-                process.wait()
-            stderr = (expired.stderr or late or b"").decode("utf-8", "replace")[:_STDERR_LIMIT]
-            self.results[name] = ("timeout", None, None, stderr, elapsed(), "時間切れ（--timeout の秒数を超えた）")
+            result = capture_process(process, remaining)
+        except subprocess.TimeoutExpired:
+            self.results[name] = ("timeout", None, None, "", elapsed(), "時間切れ")
             return
-        except Exception as error:  # 待てない。子を止めてから、結果を残す
-            process.kill()
-            process.wait()
+        except CheckLimit:
+            self.results[name] = ("error", None, None, "", elapsed(), "子プロセスの出力上限を超えました")
+            return
+        except OSError as error:
             self.results[name] = cannot(error)
             return
+        stdout, stderr = result.stdout, result.stderr
         stderr = (stderr or b"").decode("utf-8", "replace")[:_STDERR_LIMIT]
         if process.returncode != 0:
             self.results[name] = ("error", process.returncode, None, stderr, elapsed(),
@@ -1816,27 +1804,32 @@ def _context_problem(parsed: dict, doc_type: str | None, reader: str | None, wor
 
 def _run_checks(ctx: _Context, snapshots: dict[int, str], stance: str | None, timeout: float) -> tuple[ModuleType, ModuleType]:
     """lint と diff を子プロセスで（並べて）動かし、資料があればプロセスの中で照らす。"""
+    from tool_guard import tool_environment, worker_command
+
     lint_module, diff_module = _lint_module(), _diff_module()
-    environment = dict(os.environ, PYTHONIOENCODING="utf-8")
     # 写しはすべて同じフォルダにある。子はそのフォルダで動かし、写しをファイルの名前で渡す（_Children の cwd）
     folder = str(Path(absolute_path(snapshots[id(ctx.final)])).parent)
+    environment = tool_environment(folder)
     snapshots = {key: Path(path).name for key, path in snapshots.items()}
     final_snapshot = snapshots[id(ctx.final)]
     context = _context_arguments(ctx.doc_type, ctx.reader) + _words_arguments(ctx.words)
     commands = OrderedDict()
-    commands["lint"] = ([sys.executable, "-B", str(Path(_HERE, 'yomiyasu_lint.py')), "--json"] + context
-                        + [final_snapshot])
+    lint_path = Path(_HERE, "yomiyasu_lint.py")
+    commands["lint"] = worker_command(lint_path, "_adapter_entry", ["--json", *context, final_snapshot])
     if "diff" in ctx.required:
-        command = [sys.executable, "-B", str(Path(_HERE, 'yomiyasu_diff.py')), "--json"]
+        options = ["--json"]
         if stance is not None:
-            command += ["--stance", stance]
-        # 2.4.0: 資料も渡す（原文にない人や担当を足した文の検査で、資料にある人や担当を出さない。ほかの検査は変わらない）
+            options += ["--stance", stance]
         for item in ctx.materials:
-            command += ["--material", snapshots[id(item)]]
-        commands["diff"] = command + context + [snapshots[id(ctx.diff_source)], final_snapshot]
+            options += ["--material", snapshots[id(item)]]
+        commands["diff"] = worker_command(
+            Path(_HERE, "yomiyasu_diff.py"), "_adapter_entry",
+            options + context + [snapshots[id(ctx.diff_source)], final_snapshot],
+        )
     if ctx.diff_source is not None:
-        commands["source_lint"] = ([sys.executable, "-B", str(Path(_HERE, 'yomiyasu_lint.py')), "--json"]
-                                   + context + [snapshots[id(ctx.diff_source)]])
+        commands["source_lint"] = worker_command(
+            lint_path, "_adapter_entry", ["--json", *context, snapshots[id(ctx.diff_source)]],
+        )
     targets = {"lint": OrderedDict((("final", ctx.final.sha256),))}
     if ctx.diff_source is not None:
         targets["diff"] = OrderedDict((("source", ctx.diff_source.sha256), ("final", ctx.final.sha256)))
@@ -5502,29 +5495,19 @@ def _error(message: str) -> None:
         pass
 
 
-def _run_cli(argv: Sequence[str] | None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    parser, run, _ = _build_parser()
-    if argv and argv[0] == "run":
-        args = run.parse_args(argv[1:])
-        if not (args.no_record and args.no_words):
-            run.error("このプラグインでは check_text.py から検査を実行してください。")
-        try:
-            code = _run(args, run)
-        except _NoWorkingDirectory as error:
-            _error(str(error))
-            code = 2
-    elif argv == ["--version"]:
-        print(_version_line())
-        code = 0
-    else:
-        _error("このプラグインでは check_text.py から検査を実行してください。")
-        code = 2
-    # 書き出しの失敗（読む側が先に閉じたなど）を、ここで BrokenPipeError として受けられるようにする。
-    if sys.stdout is not None:
-        sys.stdout.flush()
-    assert isinstance(code, int)
-    return code
+def _run_cli() -> int:
+    options = argparse.ArgumentParser(allow_abbrev=False)
+    options.add_argument("--doc-type")
+    options.add_argument("--reader")
+    context = options.parse_args()
+    _, parser, _ = _build_parser()
+    arguments = ["--source", "original.txt", "--final", "-", "--no-record", "--no-words",
+                 "--timeout", "15", "--json"]
+    if context.doc_type is not None:
+        arguments.extend(("--doc-type", context.doc_type))
+    if context.reader is not None:
+        arguments.extend(("--reader", context.reader))
+    return _run(parser.parse_args(arguments), parser)
 
 
 def _closed_output_on_windows(error: BaseException) -> bool:
@@ -5592,7 +5575,7 @@ def _signal_name(number: int) -> str:
         return "シグナル{}".format(number)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _adapter_entry() -> int:
     """CLI。終了コードを返す（0: executed か unrecorded で条件に当たらない、1: --fail-on に当たった・verify が合わない、
     2: 使い方か入力の誤り、3: 検査の一部を実行できなかった・内部の誤り、128+シグナルの番号: 外から止められた）。"""
     previous = _install_stop_handlers()
@@ -5600,7 +5583,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if _IMPORT_ERROR is not None:
             raise _IMPORT_ERROR
         _use_utf8(sys.stdout)
-        return _run_cli(argv)
+        return _run_cli()
     except _Stopped as stop:
         # 動いていた子は止め、一時フォルダの写しは消してある（_Children.stop と finally）
         _error("yomiyasu_check.py: 止められました（{}）。動いていた検査を止めて終わります。".format(_signal_name(stop.number)))
@@ -5625,6 +5608,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 3
     finally:
         _restore_handlers(previous)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    if list(sys.argv[1:] if argv is None else argv) == ["--version"]:
+        print(_version_line())
+        return 0
+    _error("このプラグインでは check_text.py から検査を実行してください。")
+    return 2
 
 
 if __name__ == "__main__":

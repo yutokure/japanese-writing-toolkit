@@ -21,7 +21,7 @@ Developed by Yuto Lab. The version 1.0.0 plugin ID is `japanese-writing-toolkit`
 | `yomiyasu` | Editing an existing draft for clarity and checking changes against the source |
 | `natural-japanese` | Planning, drafting, and reviewing longer texts and technical documents |
 
-Ask in plain language to use the workflow or name a skill directly. The core workflow uses bundled instructions and references. Optional checks depend on the host's execution capabilities. [Modes and examples](docs/user-guide.md#モードと依頼例)
+Ask in plain language or name a skill directly. The workflow keeps short exchanges brief and uses guidance suited to the task. For example, it can apply email etiquette, compare an edit with its source for changes in meaning, or use a manual-writing guide to check the order of operations. Hosts that can run the bundled scripts can also perform optional checks. [Modes and examples](docs/user-guide.md#モードと依頼例)
 
 ## Distribution and support
 
@@ -31,4 +31,4 @@ The owner can submit the package to the OpenAI Plugin Directory after acceptance
 - See how the plugin handles text and how to report a security issue. [Privacy policy](PRIVACY.md) · [Security policy](SECURITY.md)
 - The original work is MIT-licensed. Bundled third-party material includes its license and attribution. [License](LICENSE) · [Third-party notices](plugins/japanese-writing-toolkit/THIRD_PARTY_NOTICES.md)
 
-For development and distribution, see the [design](docs/design.md), [validation results](docs/verification.md), [audit](docs/audit.md), and [upstream update procedure](docs/upstreams.md).
+The development notes describe the package design, upstream features, checks, and maintenance. [Design](docs/design.md) · [Feature coverage](docs/coverage.md) · [Validation results](docs/verification.md) · [Audit](docs/audit.md) · [Upstream update procedure](docs/upstreams.md)

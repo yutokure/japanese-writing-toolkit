@@ -21,11 +21,16 @@ textcore.py と同じ PEP 723 メタデータを宣言しておく。
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
 import sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tool_guard import CheckerArguments
 
 from textcore import (
     NOUN_ENDING_POS,
@@ -381,7 +386,7 @@ def print_outline_human(path: Path, outline: list[dict]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
+    parser = CheckerArguments(
         description="文書のスケルトン（見出し・各段落の先頭文・箇条書き）を抽出する（CI ゲートではない）。"
     )
     parser.add_argument("file", type=Path, help="対象の Markdown/テキストファイル")
@@ -406,4 +411,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from tool_guard import supervise
+
+    sys.exit(supervise(__file__, "main", site=True))

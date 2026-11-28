@@ -15,10 +15,14 @@
 from __future__ import annotations
 
 import dataclasses
-import os
+from importlib.util import find_spec
 import re
-import stat
 from pathlib import Path
+
+if __name__ == "__main__":
+    raise SystemExit(2)
+
+from tool_guard import DependencyUnavailable, read_text_file
 
 # ---------------------------------------------------------------------------
 # 共有データ構造
@@ -68,6 +72,8 @@ _tokenizer_obj = None
 def get_tokenizer():
     global _tokenizer_obj
     if _tokenizer_obj is None:
+        if any(find_spec(name) is None for name in ("sudachipy", "sudachidict_core")):
+            raise DependencyUnavailable
         from sudachipy import Dictionary
 
         _tokenizer_obj = Dictionary().create()
@@ -436,30 +442,13 @@ def _heading_level_and_text(line: str) -> tuple[int, str]:
 MAX_SOURCE_BYTES = 256 * 1024
 
 
-def _open_nonblocking(path: str, flags: int) -> int:
-    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
-
 
 def read_source_file(
     path: Path, *, max_bytes: int = MAX_SOURCE_BYTES
 ) -> tuple[str | None, str | None]:
     """UTF-8 の通常ファイルを上限付きで読む。成功時は (text, None) を返す。"""
     try:
-        original_stat = path.lstat()
-        if not stat.S_ISREG(original_stat.st_mode):
-            return None, f"エラー: 通常ファイルを指定してください: {path}"
-        if original_stat.st_size > max_bytes:
-            return None, f"エラー: ファイルが {max_bytes} バイトを超えています: {path}"
-        with open(path, "rb", opener=_open_nonblocking) as source:
-            current_stat = os.fstat(source.fileno())
-            if not stat.S_ISREG(current_stat.st_mode) or not os.path.samestat(original_stat, current_stat):
-                return None, f"エラー: ファイルの状態が変わりました: {path}"
-            data = source.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            return None, f"エラー: ファイルが {max_bytes} バイトを超えています: {path}"
-        text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-        return text, None
-    except FileNotFoundError:
-        return None, f"エラー: ファイルが見つかりません: {path}"
-    except (OSError, UnicodeDecodeError) as exc:
-        return None, f"エラー: ファイルを読み込めません: {path} ({exc})"
+        text = read_text_file(path, max_bytes)
+    except (OSError, ValueError):
+        return None, f"エラー: 作業フォルダ内の UTF-8 の通常ファイルを指定してください。上限は {max_bytes} バイトです。"
+    return text.replace("\r\n", "\n").replace("\r", "\n"), None

@@ -23,11 +23,16 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
 import sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tool_guard import CheckerArguments
 
 from textcore import get_tokenizer, read_source_file
 
@@ -83,7 +88,7 @@ def find_candidates(text: str) -> list[dict]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = CheckerArguments(description=__doc__.split("\n")[0])
     ap.add_argument("file")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
@@ -106,4 +111,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from tool_guard import supervise
+
+    sys.exit(supervise(__file__, "main", site=True))

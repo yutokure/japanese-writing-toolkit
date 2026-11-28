@@ -13,11 +13,16 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
 import sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tool_guard import CheckerArguments
 
 from textcore import (
     _HEADING_RE,
@@ -232,7 +237,7 @@ def print_terms_human(path: Path, terms: list[dict]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
+    parser = CheckerArguments(
         description="専門用語候補（カタカナ複合語/ASCII英略語/固有名詞）を初出順に抽出する（CI ゲートではない）。"
     )
     parser.add_argument("file", type=Path, help="対象の Markdown/テキストファイル")
@@ -255,4 +260,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from tool_guard import supervise
+
+    sys.exit(supervise(__file__, "main", site=True))

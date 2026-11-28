@@ -1,10 +1,13 @@
+from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
 from scripts import release
@@ -30,7 +33,7 @@ class PackageTests(unittest.TestCase):
             release.build_archive(first, self.files)
             release.build_archive(second, self.files)
             self.assertEqual(first.read_bytes(), second.read_bytes())
-            release.verify_archive(first, self.files)
+            self.assertEqual(release.verify_archive(first, self.files), sha256(first.read_bytes()).hexdigest())
             with ZipFile(first) as archive:
                 self.assertEqual(archive.namelist(), sorted(self.files))
                 self.assertIn("skills/yomiyasu/UNICODE-LICENSE.txt", archive.namelist())
@@ -71,12 +74,57 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ValidationError, "identical to the source"):
                 release.verify_archive(path, self.files)
 
+    def test_release_rejects_out_of_sync_skill_local_resources(self):
+        resources = list(release.workflow_copies())
+        target, _ = next((target, name) for target, name in resources if target.endswith(".md"))
+        name = f"skills/{release.WORKFLOW}/{target}"
+        with TemporaryDirectory() as temporary:
+            altered = Path(temporary) / "altered.md"
+            altered.write_bytes(self.files[name].read_bytes() + b"\n")
+            paths = dict(self.files)
+            paths[name] = altered
+            with self.assertRaisesRegex(release.ValidationError, "Generated reference differs"):
+                release.check_resource_copies(paths, release.ROOT)
+            paths[name] = self.files[name]
+            guard = f"skills/{release.WORKFLOW}/{release.TOOL_GUARD_PATH}"
+            paths[guard] = altered
+            with self.assertRaisesRegex(release.ValidationError, "differs from tool_guard.py"):
+                release.check_resource_copies(paths, release.ROOT)
+
     def test_release_parser_rejects_duplicate_json_keys(self):
         with TemporaryDirectory() as temporary:
             source = Path(temporary) / "duplicate.json"
             source.write_text('{"name":"one","name":"two"}', encoding="utf-8")
             with self.assertRaisesRegex(release.ValidationError, "Duplicate key"):
                 release.read_json(source)
+
+
+class PreflightSourceTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("git"), "Requires Git")
+    def test_package_bytes_must_match_head_blobs(self):
+        with TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            source = repo / "source.txt"
+            paths = {"source.txt": source}
+            source.write_text("original", encoding="utf-8")
+
+            def git(*args):
+                return subprocess.check_output([
+                    "git", "-C", temporary, "-c", "user.email=test@example.test",
+                    "-c", "user.name=Test", "-c", f"core.hooksPath={repo / 'fixture-hooks'}", *args,
+                ], stderr=subprocess.DEVNULL)
+
+            git("init", "-q")
+            git("add", "source.txt")
+            git("commit", "-qm", "fixture", "--no-gpg-sign")
+            commit = git("rev-parse", "HEAD").decode("ascii").strip()
+
+            with patch.object(release, "ROOT", repo):
+                self.assertEqual(release.committed_package(paths), commit)
+                source.write_text("changed!", encoding="utf-8")
+                self.assertIsNone(release.committed_package(paths))
+                git("add", "source.txt")
+                self.assertIsNone(release.committed_package(paths))
 
 
 class CheckerTests(unittest.TestCase):

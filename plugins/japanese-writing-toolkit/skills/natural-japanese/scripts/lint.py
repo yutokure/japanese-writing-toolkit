@@ -24,13 +24,18 @@
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
 import json
 import re
 import statistics
 import sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tool_guard import CheckerArguments, load_json
 
 from textcore import (
     Finding,
@@ -2494,7 +2499,7 @@ def print_paragraph_sheet(text: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
+    parser = CheckerArguments(
         description="日本語の読みづらさにつながる表現の候補を示す lint スクリプト。"
     )
     parser.add_argument("file", type=Path, help="lint 対象の Markdown/テキストファイル")
@@ -2553,9 +2558,9 @@ def main() -> int:
             print(err, file=sys.stderr)
             return 1
         try:
-            loaded_baseline = json.loads(baseline_text)
-        except (RecursionError, ValueError) as exc:
-            print(f"エラー: --baseline ファイルを読み込めません: {args.baseline} ({exc})", file=sys.stderr)
+            loaded_baseline = load_json(baseline_text)
+        except ValueError:
+            print("エラー: --baseline は正しい JSON を指定してください。", file=sys.stderr)
             return 1
 
         # JSON としては読めても、スキーマが想定外（トップレベルが配列、findings が
@@ -2618,4 +2623,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from tool_guard import supervise
+
+    sys.exit(supervise(__file__, "main", site=True))

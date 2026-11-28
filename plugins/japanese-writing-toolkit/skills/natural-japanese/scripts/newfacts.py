@@ -18,12 +18,17 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
 import sys
 import unicodedata
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tool_guard import CheckerArguments
 
 from textcore import get_tokenizer, read_source_file
 
@@ -76,7 +81,7 @@ def locate(revised: str, word: str) -> list[tuple[int, str]]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="直した文書にだけある数値・固有名詞・英字の語を一覧にする")
+    ap = CheckerArguments(description="直した文書にだけある数値・固有名詞・英字の語を一覧にする")
     ap.add_argument("original", type=Path, help="元の文書")
     ap.add_argument("revised", type=Path, help="直した文書")
     ap.add_argument("--json", action="store_true", help="JSON で出力する")
@@ -106,4 +111,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from tool_guard import supervise
+
+    sys.exit(supervise(__file__, "main", site=True))

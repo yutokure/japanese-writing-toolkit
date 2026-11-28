@@ -11,3 +11,5 @@ The toolkit's original skill, adapter, icon and documentation are MIT-licensed. 
 | natural-japanese | [v2.0.0](https://github.com/coji/natural-japanese/releases/tag/v2.0.0) | Copyright (c) 2026 coji. [MIT](skills/natural-japanese/LICENSE) |
 
 natural-japanese の上流が参考にした日本語表現の資料・ツールには、[「いとおり」](https://note.com/art_reflection/n/n7ffd5ce3320c)、[k16shikano の資料](https://gist.github.com/k16shikano/fd287c3133457c4fd8f5601d34aa817d)、[meiseki](https://github.com/bamboo-nova/meiseki) があります。上流のクレジットと出典の詳細は同プロジェクトの [README](https://github.com/coji/natural-japanese/blob/1fb57128a2f0d160e61320154226fdc86343ee2a/README.md) を参照してください。
+
+The workflow contains byte-for-byte copies of selected distributed upstream references in `skills/japanese-writing-workflow/references/upstream/`. Each group carries the original MIT license. The copied text is reproduced from the corresponding separately distributed skill and checked during packaging.

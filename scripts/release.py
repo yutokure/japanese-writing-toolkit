@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
+from hashlib import new as new_hash, sha256
+from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
 import re
 import stat
 import struct
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unicodedata
@@ -33,8 +35,21 @@ ROOT_FILES = {
 SUPPORT_FILES = {"LICENSE", "PRIVACY.md"}
 WORKFLOW_FILES = {
     "LICENSE", "SKILL.md", "references/document-design.md",
-    "references/localization.md", "references/review.md",
+    "references/localization.md", "references/review.md", "references/checks.md",
+    "scripts/check_localization.py", "scripts/check_writing.py", "scripts/tool_guard.py",
 }
+REFERENCE_COPIES = {
+    "nihongo": (
+        "business-email.md", "keigo.md", "messaging.md", "translation.md",
+        "ui-copy.md", "essays-and-promotion.md", "ai-patterns.md",
+        "technical-writing.md", "review.md",
+    ),
+    "yomiyasu": (
+        "rephrase-test.md", "calques.md", "doc-types/manual.md", "review-points.md",
+    ),
+    "natural-japanese": ("writing-principles.md", "revision-guide.md", "doctypes/guide.md"),
+}
+TOOL_GUARD_PATH = "scripts/tool_guard.py"
 SAFE_SKILL_FILE = re.compile(r"[a-zA-Z0-9_./-]+")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -110,6 +125,43 @@ def regular_file(root, name):
         require(not entry.is_symlink(), f"Symlink in package path: {name}")
     require(file.is_file(), f"Missing or non-regular file: {name}")
     return file
+
+
+def workflow_copies():
+    for skill, references in sorted(REFERENCE_COPIES.items()):
+        directory = f"references/upstream/{skill}"
+        yield f"{directory}/LICENSE", f"skills/{skill}/LICENSE"
+        for reference in references:
+            yield f"{directory}/{reference}", f"skills/{skill}/references/{reference}"
+
+
+def sync_resources():
+    copies = [
+        (regular_file(PLUGIN_ROOT, source), f"skills/{WORKFLOW}/{target}")
+        for target, source in workflow_copies()
+    ]
+    guard = regular_file(ROOT, TOOL_GUARD_PATH)
+    copies.extend((guard, f"skills/{skill}/{TOOL_GUARD_PATH}") for skill in sorted(SKILLS))
+    for source, name in copies:
+        target = PLUGIN_ROOT / name
+        for entry in (target, *target.parents):
+            if entry == PLUGIN_ROOT:
+                break
+            require(not entry.is_symlink(), f"Symlink in generated file path: {name}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() or target.read_bytes() != source.read_bytes():
+            target.write_bytes(source.read_bytes())
+
+
+def check_resource_copies(paths, support_root):
+    for target, source in workflow_copies():
+        require(paths[f"skills/{WORKFLOW}/{target}"].read_bytes() == paths[source].read_bytes(),
+                f"Generated reference differs from {source}; run sync-resources")
+    guards = [paths[f"skills/{skill}/{TOOL_GUARD_PATH}"] for skill in sorted(SKILLS)]
+    canonical = regular_file(support_root, TOOL_GUARD_PATH) if support_root is not None else guards[0]
+    expected = canonical.read_bytes()
+    for guard in guards:
+        require(guard.read_bytes() == expected, f"{guard} differs from tool_guard.py; run sync-resources")
 
 
 def verify_link(root, skill_root, source, target):
@@ -264,7 +316,7 @@ def validate_package(root, support_root=None):
     manifest = validate_manifest(root)
     locked = locked_files(root)
     filenames = {name: set(source["files"]) for name, source in locked.items()}
-    filenames[WORKFLOW] = WORKFLOW_FILES
+    filenames[WORKFLOW] = WORKFLOW_FILES | {target for target, _ in workflow_copies()}
     names = set(ROOT_FILES)
     for name, files in filenames.items():
         names.update(f"skills/{name}/{filename}" for filename in files)
@@ -283,6 +335,7 @@ def validate_package(root, support_root=None):
     if support_root is not None:
         paths.update({name: regular_file(support_root, name) for name in sorted(SUPPORT_FILES)})
 
+    check_resource_copies(paths, support_root)
     for name, files in filenames.items():
         validate_skill(root, name, files, paths)
         for filename, record in locked.get(name, {}).get("files", {}).items():
@@ -318,8 +371,13 @@ def inspect_members(archive, expected):
 
 
 def verify_archive(path, expected):
-    require(path.is_file() and path.stat().st_size <= 100_000_000, "Missing ZIP or ZIP exceeds size limit")
-    with zipfile.ZipFile(path) as archive, TemporaryDirectory(prefix="jwt-verify-") as temporary:
+    maximum = 100_000_000
+    require(path.is_file() and path.stat().st_size <= maximum, "Missing ZIP or ZIP exceeds size limit")
+    with path.open("rb") as stream:
+        data = stream.read(maximum + 1)
+    require(len(data) <= maximum, "ZIP exceeds size limit")
+    digest = sha256(data).hexdigest()
+    with zipfile.ZipFile(BytesIO(data)) as archive, TemporaryDirectory(prefix="jwt-verify-") as temporary:
         inspect_members(archive, expected)
         expanded = Path(temporary)
         for name, original in expected.items():
@@ -329,6 +387,7 @@ def verify_archive(path, expected):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         validate_package(expanded)
+    return digest
 
 
 def build_archive(output, expected):
@@ -341,20 +400,59 @@ def build_archive(output, expected):
                 info.create_system = 3
                 info.external_attr = (stat.S_IFREG | 0o644) << 16
                 archive.writestr(info, source.read_bytes())
-        verify_archive(candidate, expected)
+        digest = verify_archive(candidate, expected)
         candidate.replace(output)
+        return digest
+
+
+def committed_package(paths):
+    """Return the exact HEAD only when its blobs match the current release inputs."""
+    files = {path.relative_to(ROOT).as_posix(): path for path in paths.values()}
+    try:
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(ROOT), *args], stderr=subprocess.DEVNULL)
+
+        commit = git("rev-parse", "HEAD").decode("ascii").strip()
+        algorithm = git("rev-parse", "--show-object-format").decode("ascii").strip()
+        entries = git("ls-tree", "-rz", "--full-tree", commit, "--", *sorted(files))
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    committed = set()
+    for entry in entries.split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_name = entry.split(b"\t", 1)
+        mode, kind, digest = metadata.decode("ascii").split()
+        name = raw_name.decode("utf-8")
+        require(name in files, "Git returned an unexpected release input")
+        data = files[name].read_bytes()
+        header = f"blob {len(data)}\0".encode("ascii")
+        if kind != "blob" or mode not in {"100644", "100755"}:
+            return None
+        if new_hash(algorithm, header + data).hexdigest() != digest:
+            return None
+        committed.add(name)
+    return commit if committed == set(files) else None
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("validate", help="Validate the manifest, skills, licenses and marketplace")
+    commands.add_parser("sync-resources", help="Refresh skill-local copies from their canonical sources")
     build = commands.add_parser("build", help="Build and verify the submission ZIP")
     build.add_argument("--output", type=Path)
     verify = commands.add_parser("verify", help="Validate and compare an expanded ZIP with this checkout")
     verify.add_argument("zip", type=Path)
+    submit = commands.add_parser("preflight", help="Check a verified ZIP and its submission evidence")
+    submit.add_argument("zip", type=Path)
+    submit.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     try:
+        if args.action == "sync-resources":
+            sync_resources()
+            print("Refreshed the skill-local copies.")
+            return 0
         manifest, expected = validate_package(PLUGIN_ROOT, ROOT)
         validate_marketplace(ROOT, manifest)
         if args.action == "validate":
@@ -362,11 +460,19 @@ def main():
             return 0
         if args.action == "build":
             path = args.output or ROOT / "dist" / f"{manifest['name']}-{manifest['version']}.zip"
-            build_archive(path, expected)
+            digest = build_archive(path, expected)
         else:
             path = args.zip
-            verify_archive(path, expected)
-        print(f"{path}\nSHA-256 {sha256(path.read_bytes()).hexdigest()}")
+            digest = verify_archive(path, expected)
+        print(f"{path}\nSHA-256 {digest}")
+        if args.action == "preflight":
+            if __package__:
+                from .submission import check_preflight, format_report
+            else:
+                from submission import check_preflight, format_report
+            report = check_preflight(manifest, digest, args.evidence, source_commit=committed_package(expected))
+            print(format_report(report))
+            return 0 if report.ready else 2
         return 0
     except (KeyError, OSError, RuntimeError, SyntaxError, TypeError, ValueError,
             SchemaError, yaml.YAMLError, zipfile.BadZipFile) as error:

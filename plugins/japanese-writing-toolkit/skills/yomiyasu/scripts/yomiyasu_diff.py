@@ -14488,13 +14488,13 @@ def _silence_stdout() -> None:
         pass
 
 
-def main(argv: list[str] | None = None) -> int:
+def _adapter_entry() -> int:
     """CLI。終了コードを返す（0: 条件に当たらない、1: --fail-on に当たった、2: 使い方か入力の誤り、3: 内部の誤り）。"""
     try:
         if _IMPORT_ERROR is not None:
             raise _IMPORT_ERROR
         _use_utf8(sys.stdout)
-        return _run(argv)
+        return _run(None)
     except BrokenPipeError:
         # 出力先（パイプの読む側）が先に閉じた。diff の不具合ではないので、トレースバックは出さない。
         # 結果を最後まで書けなかったので、終了コードは3にする。
@@ -14510,6 +14510,14 @@ def main(argv: list[str] | None = None) -> int:
         _error("yomiyasu_diff.py: 内部エラー: {}: {}".format(type(error).__name__, error))
         _error(traceback.format_exc().rstrip("\n"))
         return 3
+
+
+def main(argv: list[str] | None = None) -> int:
+    if list(sys.argv[1:] if argv is None else argv) == ["--version"]:
+        print(_version_line())
+        return 0
+    _error("このプラグインでは check_text.py から検査を実行してください。")
+    return 2
 
 
 if __name__ == "__main__":

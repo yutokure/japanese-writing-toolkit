@@ -1,7 +1,5 @@
 """Run the bundled yomiyasu checks with bounded text input and no saved records."""
 
-import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +7,7 @@ import tempfile
 
 
 MAX_REQUEST_BYTES = 64 * 1024
-TOOL_TIMEOUT_SECONDS = 20
+ENGINE_TIMEOUT_SECONDS = 18
 DOC_TYPES = (
     "pr", "article", "incident", "proposal", "minutes", "manual", "slides",
     "essay", "formal", "promo", "mail", "paper", "script",
@@ -19,13 +17,12 @@ SCRIPTS = Path(__file__).resolve().parent
 
 
 def read_request():
-    raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
-    if len(raw) > MAX_REQUEST_BYTES:
-        raise ValueError("入力は UTF-8 の JSON で64 KiB以内にしてください。")
+    from tool_guard import load_json, read_bytes
+
     try:
-        request = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError) as error:
-        raise ValueError("UTF-8 の JSON オブジェクトを標準入力で渡してください。") from error
+        request = load_json(read_bytes(sys.stdin.buffer, MAX_REQUEST_BYTES).decode("utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError("64 KiB以内の UTF-8 の JSON オブジェクトを標準入力で渡してください。") from error
     if not isinstance(request, dict) or request.keys() - {"original", "final", "doc_type", "reader"}:
         raise ValueError("入力に使える項目は final、original、doc_type、reader です。")
     if not isinstance(request.get("final"), str):
@@ -46,6 +43,8 @@ def read_request():
 
 
 def run_check(request):
+    from tool_guard import capture_process, tool_environment, worker_command
+
     context = []
     if "doc_type" in request:
         context.extend(("--doc-type", request["doc_type"]))
@@ -57,21 +56,15 @@ def run_check(request):
             # The upstream run command needs two inputs. Use a private file for
             # the original so neither text is parsed as a marker protocol.
             (Path(directory) / "original.txt").write_bytes(request["original"])
-            arguments = [str(SCRIPTS / "yomiyasu_check.py"), "run", "--source", "original.txt",
-                         "--final", "-", "--no-record", "--timeout", "15"]
+            command = worker_command(SCRIPTS / "yomiyasu_check.py", "_adapter_entry", context)
         else:
-            arguments = [str(SCRIPTS / "yomiyasu_lint.py"), "-"]
-        env = {key: value for key, value in os.environ.items() if key.upper() == "SYSTEMROOT"}
-        env.update(TMPDIR=directory, TMP=directory, TEMP=directory, PYTHONNOUSERSITE="1")
-        return subprocess.run(
-            [sys.executable, "-I", "-B", *arguments, "--no-words", "--json", *context],
-            cwd=directory,
-            env=env,
-            input=request["final"],
-            capture_output=True,
-            timeout=TOOL_TIMEOUT_SECONDS,
-            check=False,
+            command = worker_command(SCRIPTS / "yomiyasu_lint.py", "_adapter_entry",
+                                     ["-", "--no-words", "--json", *context])
+        process = subprocess.Popen(
+            command, cwd=directory, env=tool_environment(directory),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
+        return capture_process(process, ENGINE_TIMEOUT_SECONDS, input_data=request["final"])
 
 
 def main():
@@ -85,7 +78,7 @@ def main():
         return 2
     try:
         result = run_check(request)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         print("機械検査を完了できませんでした。", file=sys.stderr)
         return 1
     if result.returncode != 0:
@@ -96,4 +89,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(SCRIPTS))
+    from tool_guard import supervise
+
+    sys.exit(supervise(__file__, "main", isolated_cwd=True))

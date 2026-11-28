@@ -4,11 +4,9 @@
 使い方:
     python3 check_meaning.py 原文.md 直した文.md
 
-UTF-8 の通常ファイルを2つ指定する。上限は各64 KiB。
+作業フォルダ内にある UTF-8 の通常ファイルを2つ指定する。上限は各64 KiB。
 """
-import os
 import re
-import stat
 import sys
 import unicodedata
 from collections import Counter
@@ -229,32 +227,17 @@ def check(src, dst):
     return out
 
 
-def open_readonly(path, flags):
-    # A special file or symlink could replace the selected path after validation.
-    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    return os.open(path, flags)
+def main(argv=None):
+    from tool_guard import read_text_file
 
-
-def read_input(name):
-    path = Path(name)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError
-    with open(path, "rb", opener=open_readonly) as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError
-        data = stream.read(MAX_INPUT_BYTES + 1)
-    if len(data) > MAX_INPUT_BYTES:
-        raise ValueError
-    return data.decode("utf-8-sig")
-
-
-def main(argv):
-    if len(argv) != 2:
+    if argv is None:
+        argv = sys.argv[1:]
+    if len(argv) != 2 or any(name.startswith("-") for name in argv):
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        src = read_input(argv[0])
-        dst = read_input(argv[1])
+        src = read_text_file(argv[0], MAX_INPUT_BYTES)
+        dst = read_text_file(argv[1], MAX_INPUT_BYTES)
     except (OSError, ValueError):
         print("検査できません。UTF-8 の通常ファイルを2つ指定してください。上限は各64 KiBです。", file=sys.stderr)
         return 2
@@ -268,4 +251,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from tool_guard import supervise
+
+    raise SystemExit(supervise(__file__, "main"))
